@@ -206,91 +206,64 @@ loop(5,function() if not S.mini then return end local sr=RS.Core.RemoteRequest:F
     if not (sr and er) then return end local ok,res=pcall(function() return sr:InvokeServer() end)
     if ok and res then task.wait(0.25) pcall(function() er:InvokeServer(1) end) S.cMini+=1 end end)
 
--- AUTO COLLECT ORCHARD
-loop(3,function()
-    if not S.orchard then return end
-    local myT=getMyTycoon()
-    if not myT then return end
-    -- ищем все части с тегом Orchard.Fruit или по имени
-    local fruits={}
-    for _,obj in ipairs(workspace:GetDescendants()) do
-        local name=obj.Name:lower()
-        if (name:find("fruit") or name:find("lemon") or name:find("orchard")) and obj:IsA("BasePart") then
-            table.insert(fruits,obj)
-        end
-    end
-    -- пробуем теги коллекции
-    for _,obj in ipairs(CollectionService:GetTagged("Orchard.Fruit")) do
-        table.insert(fruits,obj)
-    end
-    for _,fruit in ipairs(fruits) do
-        if not S.orchard then break end
-        pcall(function()
-            hrp.CFrame=CFrame.new(fruit.Position+Vector3.new(0,3,0))
-            task.wait(0.2)
-            -- пробуем click detector
-            local cd=fruit:FindFirstChildOfClass("ClickDetector")
-            if cd and fireclickdetector then
-                fireclickdetector(cd)
-            end
-            -- пробуем proximity prompt
-            local pp=fruit:FindFirstChildOfClass("ProximityPrompt")
-                or fruit.Parent and fruit.Parent:FindFirstChildOfClass("ProximityPrompt")
-            if pp then
-                fireproximityprompt(pp)
-            end
-            -- пробуем touch
-            firetouchinterest(hrp, fruit, 0)
-            task.wait(0.05)
-            firetouchinterest(hrp, fruit, 1)
-        end)
-        task.wait(0.15)
-    end
-end)
+-- AUTO COLLECT ORCHARD + EAT STIMAE
+-- OrchardFruits RemoteEvent стреляет когда фрукты готовы к сбору
+-- GetFruit(plotModel) возвращает {count, fruitsTable}
+-- Harvest(plotModel, fruitIndex) собирает конкретный фрукт
+-- UseItem(plotModel, fruitIndex) использует/ест фрукт (Stimae)
 
--- AUTO EAT STIMAE ABYSSALICIA
-loop(1,function()
-    if not S.eatstimae then return end
-    local backpack=lp:FindFirstChild("Backpack")
-    local charTools=char
-    -- ищем в backpack и в персонаже
-    local function tryEat(container)
-        if not container then return end
-        for _,item in ipairs(container:GetChildren()) do
-            if item.Name:lower():find("stimae") or item.Name:lower():find("abyssalicia") then
-                -- пробуем через remote
-                local useR=RS:FindFirstChild("UseItem",true) or RS:FindFirstChild("EatItem",true) or RS:FindFirstChild("ConsumeItem",true)
-                if useR then
-                    pcall(function() useR:InvokeServer(item.Name) end)
-                    pcall(function() useR:FireServer(item.Name) end)
+task.spawn(function()
+    while alive do
+        if not (S.orchard or S.eatstimae) then task.wait(2) continue end
+
+        local myT = getMyTycoon()
+        if not myT then task.wait(2) continue end
+
+        local orchardFolder = myT:FindFirstChild("Orchard")
+        local plotsFolder = orchardFolder and orchardFolder:FindFirstChild("Plots")
+        if not plotsFolder then task.wait(2) continue end
+
+        local getF    = RS.Core.RemoteRequest:FindFirstChild("OrchardPlot.GetFruit")
+        local harvestR = RS.Core.RemoteRequest:FindFirstChild("OrchardPlot.Harvest")
+        local useR    = RS.Core.RemoteRequest:FindFirstChild("OrchardPlot.UseItem")
+        if not (getF and harvestR and useR) then task.wait(2) continue end
+
+        for _, plot in ipairs(plotsFolder:GetChildren()) do
+            if not (S.orchard or S.eatstimae) then break end
+            if not plot:IsA("Model") then continue end
+
+            local ok, result = pcall(function() return getF:InvokeServer(plot) end)
+            if not ok or type(result) ~= "table" then continue end
+
+            local fruitsTable = result[2]
+            if type(fruitsTable) ~= "table" then continue end
+
+            for idx, fruitData in pairs(fruitsTable) do
+                if not (S.orchard or S.eatstimae) then break end
+
+                -- определяем это Stimae или обычный фрукт
+                local fruitName = ""
+                if type(fruitData) == "table" then
+                    fruitName = tostring(fruitData.Name or fruitData.name or fruitData[1] or "")
+                elseif type(fruitData) == "string" then
+                    fruitName = fruitData
                 end
-                -- пробуем activate если это tool
-                if item:IsA("Tool") then
-                    pcall(function()
-                        lp.Character.Humanoid:EquipTool(item)
-                        task.wait(0.1)
-                        item:Activate()
-                        task.wait(0.1)
-                    end)
+
+                local isStimae = fruitName:lower():find("stimae")
+                    or fruitName:lower():find("abyssalic")
+
+                if isStimae and S.eatstimae then
+                    -- UseItem для Stimae
+                    pcall(function() useR:InvokeServer(plot, idx) end)
+                    task.wait(0.3)
+                elseif not isStimae and S.orchard then
+                    -- Harvest для обычных фруктов
+                    pcall(function() harvestR:InvokeServer(plot, idx) end)
+                    task.wait(0.2)
                 end
-                -- пробуем click detector внутри
-                local cd=item:FindFirstChildOfClass("ClickDetector")
-                if cd and fireclickdetector then pcall(fireclickdetector,cd) end
             end
         end
+
+        task.wait(4)
     end
-    tryEat(backpack)
-    tryEat(charTools)
 end)
-
-lp.Idled:Connect(function() if S.antiafk then pcall(function() VirtualUser:CaptureController() VirtualUser:ClickButton2(Vector2.new()) end) end end)
-
-loop(0.4,function()
-    local myT=getMyTycoon()
-    local cash=lp:FindFirstChild("leaderstats") and lp.leaderstats:FindFirstChild("Cash") and lp.leaderstats.Cash.Value or "?"
-    cashL.Text="💰 "..tostring(cash).."   •   "..(myT and myT.Name or "?")
-    stats.Text=string.format("Upgrades  %d\nBuys      %d\nDrops     %d\nRaces     %d",S.cUp,S.cBuy,S.cDrop,S.cMini)
-end)
-closeB.MouseButton1Click:Connect(function() if _G.LemonFarm then _G.LemonFarm.Destroy() end end)
-_G.LemonFarm={Destroy=function() alive=false for k in pairs(S) do if type(S[k])=="boolean" then S[k]=false end end if gui then gui:Destroy() end end}
-print("[🍋 LemonPY] Loaded — Orchard + Stimae added.")
